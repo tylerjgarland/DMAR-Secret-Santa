@@ -118,17 +118,16 @@ def is_valid_match(sender, recipient):
 def perform_matching(participants):
     """
     Performs the Secret Santa matching, enforcing a strict 1:1 match.
+    Returns the list of successful matches and a list of failed senders.
     """
     if not participants:
-        return []
+        return [], []
     
-    # A strict 1:1 match is mathematically impossible with an odd number of participants
     if len(participants) % 2 != 0:
-        print(f"\nFATAL ERROR: Strict 1:1 matching requires an even number of participants. Found {len(participants)}.")
-        return []
-
+        print(f"\nNOTICE: Strict 1:1 matching works best with an even number of participants. Found {len(participants)}. This may result in an unmatched person.")
 
     matches = []
+    failed_senders = []
     
     print("--- Matching Algorithm: Strict 1:1 Greedy (No Multi-Pairing) ---")
 
@@ -143,8 +142,8 @@ def perform_matching(participants):
             break # Success: Everyone has sent exactly one gift
 
         if attempt_count > max_attempts:
-            print("\nFATAL ERROR: Matching loop exceeded maximum attempts. Constraints are too restrictive for a 1:1 match.")
-            return []
+            print("\nNOTICE: Matching loop exceeded maximum attempts. Continuing to verification.")
+            break
             
         # Prioritize the most constrained sender: those who can't ship abroad first.
         senders_needing_match.sort(key=lambda p: (p.ships_abroad, random.random()))
@@ -168,21 +167,27 @@ def perform_matching(participants):
             # Randomly select a valid, un-matched, one-time recipient
             best_recipient_match = random.choice(candidates)
         
-        # --- COMMIT MATCH ---
+        # --- COMMIT MATCH or FAIL ---
         if best_recipient_match:
             matches.append((sender.name, best_recipient_match.name))
             sender.sent_count += 1
             best_recipient_match.received_count += 1
             
         else:
-            # This is the fatal, unsolvable constraint scenario for 1:1
-            print(f"\nFATAL ERROR: Could not find a valid 1:1 match for the sender, {sender.name} (Country: {sender.country}, Ship Abroad: {'Yes' if sender.ships_abroad else 'No'}). Check your constraints or switch to a multi-pair option.")
-            return []
+            # Match is impossible for this sender under current constraints
+            print(f"NOTICE: Could not find a 1:1 match for {sender.name}. Adding to failed list.")
+            
+            # 1. Add to failed list
+            failed_senders.append(sender.name)
+            
+            # 2. Mark as handled (sent_count=1) so the 'while' loop progresses
+            # The final verification step will correctly flag them as (Sent: 1, Received: 0 ERROR)
+            sender.sent_count += 1 
             
         attempt_count += 1
 
     print(f"Matching complete in {attempt_count} iterations.")
-    return matches
+    return matches, failed_senders
 
 def main():
     participants = load_participants(FILE_PATH)
@@ -201,7 +206,7 @@ def main():
 
 
     # Perform the matching
-    final_matches = perform_matching(participants)
+    final_matches, failed_senders = perform_matching(participants)
 
     print("\n" + "=" * 40)
     print("FINAL STRICT 1:1 SECRET SANTA MATCHES")
@@ -212,25 +217,54 @@ def main():
             print(f"🎁 {sender} will send a gift to 🎅 {recipient}")
         print("\n" + "=" * 40)
         
+        # New section to print failed senders
+        all_participants_map = {p.name: p for p in participants}
+        if failed_senders:
+            print("❗ FAILED SENDER LIST (REQUIRES MANUAL INTERVENTION) ❗")
+            print("-" * 40)
+            print(f"The following {len(failed_senders)} participants could not be matched as senders:")
+            for name in failed_senders:
+                 # Find the original object to print details
+                p = all_participants_map[name]
+                print(f"- {name} (Country: {p.country}, Ship Abroad: {'Yes' if p.ships_abroad else 'No'})")
+            print("Manual pairing is required for these participants.")
+            print("=" * 40)
+            
+        
         # Verify counts: MUST BE 1:1
         all_ok = True
-        all_participants_map = {p.name: p for p in participants}
         print("\nVerification of Sent/Received Gifts (Must be 1:1):")
+        
+        # Collect list of people who failed to receive a gift
+        failed_recipients = []
         
         for name, p in all_participants_map.items():
             status = ""
             
+            # A failed sender will have sent_count = 1 and received_count = 0
             if p.sent_count != 1 or p.received_count != 1:
                 status = " (ERROR: Failed 1:1 match)"
                 all_ok = False
+                
+                # Classify the type of failure for intervention clarity
+                if p.received_count == 0:
+                    failed_recipients.append(name)
             
             if status:
                 print(f"- {name}: Sent: {p.sent_count}, Received: {p.received_count}{status}")
+        
+        if failed_recipients:
+            print("\n" + "-" * 40)
+            print("❗ FAILED RECIPIENT LIST (The people who didn't receive a gift) ❗")
+            print("-" * 40)
+            print("These participants must be manually assigned a sender:")
+            for name in failed_recipients:
+                print(f"- {name}")
             
         if all_ok:
             print("\nVerification successful: All participants sent exactly 1 gift and received exactly 1 gift.")
         else:
-            print("\nVerification failed: Not all participants achieved a strict 1:1 match. This typically happens when constraints are too restrictive.")
+            print("\nVerification failed: Not all participants achieved a strict 1:1 match. See the ERROR lists above.")
     else:
         print("Matching failed to produce any results.")
     
