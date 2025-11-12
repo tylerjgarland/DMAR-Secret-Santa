@@ -104,10 +104,10 @@ def load_participants(filepath):
         print(f"An unexpected error occurred: {e}")
         return []
 
-def is_valid_match(sender, recipient):
+def is_valid_match(sender, recipient, existing_matches):
     """Checks if a match satisfies all constraints."""
     # 1. No self-match
-    if sender.name == recipient.name:
+    if sender is recipient:
         return False
     
     # 2. Country Rule (Column H)
@@ -115,129 +115,111 @@ def is_valid_match(sender, recipient):
     if not sender.ships_abroad and sender.country != recipient.country:
         return False
         
+    # 3. Check for immediate circular match (A->B, B->A) which is typically undesirable
+    # if recipient.sent_count > 0 and (recipient.name, sender.name) in existing_matches:
+    #     return False 
+        
     return True
+
+def get_available_recipients(participants, matches):
+    """
+    Returns a list of potential recipients, prioritized by those needing a gift (received_count == 0).
+    """
+    available = []
+    
+    # 1. Add everyone needing a first gift (Highest Priority)
+    needed_recipients = [p for p in participants if p.received_count == 0]
+    
+    # 2. Add multi-pair volunteers who have already received one gift (Lowest Priority for backfill)
+    multi_recipients = [p for p in participants if p.received_count > 0 and p.can_multi_pair]
+    
+    # Combine and shuffle the multi-recipients to distribute the load
+    available.extend(needed_recipients)
+    random.shuffle(multi_recipients)
+    available.extend(multi_recipients)
+    
+    return available
 
 def perform_matching(participants):
     """
-    Performs the Secret Santa matching using a two-phase strategy,
-    respecting constraints and leveraging multi-pairing.
+    Performs the Secret Santa matching using an iterative randomized greedy approach.
     """
     if not participants:
         return []
 
     matches = []
     
-    # --- PHASE 1: Attempt Perfect 1:1 Match (Everyone sends 1, receives 1) ---
-    
-    # Prioritize those who cannot ship abroad (more restrictive) for 1:1 matching
+    print("--- Matching Algorithm: Iterative Greedy ---")
+
+    # Sort senders by strictness (No ship abroad = most restrictive, placed first)
     senders = sorted(participants, key=lambda p: (p.ships_abroad, random.random()))
-    recipients = list(participants)
-    random.shuffle(recipients) 
     
-    # Track available recipients (Recipients can only be matched once in Phase 1)
-    available_recipients = {p.name: p for p in recipients}
+    # Map for quick lookup during backfill cleanup
+    participant_map = {p.name: p for p in participants}
+
+    # Loop as long as there are people who still need to send a gift (sent_count < 1)
+    # We use a while True loop with an escape condition to handle the dynamic nature.
     
-    print("--- Phase 1: Attempting 1:1 Match ---")
+    max_attempts = len(participants) * 5 # Fail-safe loop counter
+    attempt_count = 0
+    
+    # The master list of recipients will be managed inside the loop for dynamic pruning
+    
+    while True:
+        senders_needing_match = [p for p in participants if p.sent_count == 0]
+        
+        if not senders_needing_match:
+            break # Everyone has sent at least one gift, match complete
 
-    unmatched_senders = []
-
-    for sender in senders:
+        if attempt_count > max_attempts:
+            print("\nFATAL ERROR: Matching loop exceeded maximum attempts. Constraints likely impossible to resolve.")
+            return []
+            
+        # Re-sort senders to ensure most restrictive are prioritized in this iteration
+        # Only consider those who haven't sent a gift yet.
+        senders_needing_match = sorted(senders_needing_match, key=lambda p: (p.ships_abroad, random.random()))
+        
+        # Get the highest priority sender
+        sender = senders_needing_match[0]
+        
+        # Build and shuffle the available recipients pool for this attempt
+        search_pool = get_available_recipients(participants, matches)
+        random.shuffle(search_pool) 
+        
         best_recipient_match = None
         
-        # Check all available recipients in shuffled order
-        for recipient_name in list(available_recipients.keys()):
-            recipient = available_recipients[recipient_name]
+        for recipient in search_pool:
             
-            # Check if this recipient hasn't been paired yet AND it's a valid match
-            if is_valid_match(sender, recipient):
-                best_recipient_match = recipient
-                break # Found a match, move to the next sender
-
+            # Check if recipient has already received their maximum (1) if they are NOT multi-pair
+            if recipient.received_count >= 1 and not recipient.can_multi_pair:
+                continue
+                
+            # Check constraints and prevent same-match re-use
+            if is_valid_match(sender, recipient, matches) and (sender.name, recipient.name) not in matches:
+                
+                # Check if this recipient is needed as a primary recipient (received_count == 0)
+                # OR if the recipient is a volunteer (can_multi_pair == True)
+                if recipient.received_count == 0 or recipient.can_multi_pair:
+                    best_recipient_match = recipient
+                    break
+        
         if best_recipient_match:
             # Commit the match
             matches.append((sender.name, best_recipient_match.name))
             sender.sent_count += 1
             best_recipient_match.received_count += 1
             
-            # Remove the recipient from the available pool for 1:1 matching
-            del available_recipients[best_recipient_match.name]
+            # Remove the current sender from the `senders` list if they have now sent 1 gift.
+            # (No need to explicitly remove, the while loop condition handles it)
             
         else:
-            # No valid 1:1 match found for this sender
-            unmatched_senders.append(sender)
-    
-    print(f"Phase 1 complete. {len(matches)} initial matches created.")
-    
-    # --- PHASE 2: Backfill Unmatched Senders and Recipients (Using Column I) ---
-    
-    # Re-calculate needed pairings based on current counts
-    needed_recipients = [p for p in participants if p.received_count == 0]
-    needed_senders = [p for p in participants if p.sent_count == 0]
-    # Add unmatched senders from Phase 1 (if they weren't already added)
-    needed_senders.extend([p for p in unmatched_senders if p not in needed_senders])
-    
-    print(f"--- Phase 2: Backfill (Multi-Pairing) ---")
-    print(f"People still needing to SEND (sent=0): {', '.join([p.name for p in needed_senders])}")
-    print(f"People still needing to RECEIVE (received=0): {', '.join([p.name for p in needed_recipients])}")
-
-    # Build the pool of available backfill recipients (Recipients for Phase 2)
-    available_backfill_recipients = []
-    for p in participants:
-        # 1. Add people who still need a first gift (received_count == 0).
-        if p.received_count == 0:
-            available_backfill_recipients.append(p)
-        # 2. Add people who can receive more gifts (can_multi_pair = Yes).
-        elif p.can_multi_pair:
-            available_backfill_recipients.append(p)
-
-    # Shuffle the senders to randomize the backfill pressure
-    random.shuffle(needed_senders) 
-    
-    # Match the remaining 'needed_senders'
-    for sender in needed_senders:
-        best_recipient_match = None
-        
-        # CRITICAL FIX: Shuffle the search pool for every sender iteration (distributes load)
-        search_pool = list(available_backfill_recipients)
-        random.shuffle(search_pool)
-        
-        # Iterate through the newly shuffled pool
-        for recipient in search_pool:
+            # IMPOSSIBLE SCENARIO: The single most constrained sender cannot find ANY valid recipient
+            print(f"\nFATAL ERROR: Could not find a valid match for the most constrained sender, {sender.name}.")
+            return []
             
-            # 1. Recipient must be willing to multi-receive if they already received one gift
-            if recipient.received_count > 0 and not recipient.can_multi_pair:
-                continue
+        attempt_count += 1
 
-            # 2. Check if the match is already established
-            if (sender.name, recipient.name) in matches:
-                continue
-                
-            # 3. Check for geographic and self-match constraints
-            if is_valid_match(sender, recipient):
-                best_recipient_match = recipient
-                break
-
-        if best_recipient_match:
-            # Commit the backfill match
-            matches.append((sender.name, best_recipient_match.name))
-            sender.sent_count += 1
-            best_recipient_match.received_count += 1
-            
-            # If the recipient cannot multi-pair, they must be removed from the pool
-            # since they have now received their single allowed gift.
-            if not best_recipient_match.can_multi_pair and best_recipient_match.received_count >= 1:
-                # Remove the specific object reference from the master list (available_backfill_recipients)
-                # We use a list comprehension/filter to correctly remove the object reference.
-                available_backfill_recipients = [
-                    p for p in available_backfill_recipients 
-                    if p is not best_recipient_match
-                ]
-                
-        else:
-             # If this happens, it means there is an impossible constraint 
-             print(f"\nFATAL ERROR: Could not find a valid match for {sender.name} even with multi-pairing flexibility. Check constraints and participant pool.")
-             return []
-
+    print(f"Matching complete in {attempt_count} iterations.")
     return matches
 
 def main():
@@ -282,11 +264,19 @@ def main():
             # Rule 2: Check multi-pair compliance (Column I)
             # If the person said 'No' to multi-pair, they must have exactly one of each.
             if not p.can_multi_pair and (p.sent_count > 1 or p.received_count > 1):
-                status = " (ERROR: Multi-paired but chose 'No')"
+                status = f" (ERROR: Multi-paired but chose 'No'. Sent: {p.sent_count}, Received: {p.received_count})"
                 all_ok = False
-            # If the person said 'Yes' to multi-pair, they must be able to send/receive > 1 if needed
             
-            print(f"- {name}: Sent: {p.sent_count}, Received: {p.received_count}{status}")
+            # Rule 3: Balance check for those who CAN multi-pair (p.can_multi_pair == True)
+            # This is not a hard error but signals imbalance if total sent != total received
+            if p.can_multi_pair and p.sent_count != p.received_count:
+                 # Only flag if there are leftovers from the primary 1:1 matching that require backfilling
+                 if p.sent_count > 1 or p.received_count > 1:
+                     status = f" (Warning: Multi-paired imbalance. Sent: {p.sent_count}, Received: {p.received_count})"
+
+
+            if status:
+                print(f"- {name}: Sent: {p.sent_count}, Received: {p.received_count}{status}")
             
         if all_ok:
             print("\nVerification successful: Everyone sends and receives at least one gift, and all constraints were met.")
